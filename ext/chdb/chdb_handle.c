@@ -15,6 +15,11 @@ chdb_streaming_result_error_func chdb_streaming_result_error_ptr = NULL;
 chdb_streaming_fetch_result_func chdb_streaming_fetch_result_ptr = NULL;
 chdb_streaming_cancel_query_func chdb_streaming_cancel_query_ptr = NULL;
 chdb_destroy_result_func chdb_destroy_result_ptr = NULL;
+chdb_create_scalar_function_func chdb_create_scalar_function_ptr = NULL;
+chdb_drop_scalar_function_func chdb_drop_scalar_function_ptr = NULL;
+chdb_result_error_func chdb_result_error_ptr = NULL;
+chdb_destroy_query_result_func chdb_destroy_query_result_ptr = NULL;
+chdb_version_func chdb_version_ptr = NULL;
 
 VALUE get_chdb_rb_path()
 {
@@ -30,6 +35,13 @@ void close_chdb_handle()
         chdb_handle = NULL;
         DEBUG_PRINT("Close chdb handle");
     }
+}
+
+// ChDB.library_version: the version of the loaded libchdb, nil when it predates chdb_version.
+static VALUE chdb_s_library_version(VALUE self)
+{
+    const char *version = chdb_version_ptr ? chdb_version_ptr() : NULL;
+    return version ? rb_str_new_cstr(version) : Qnil;
 }
 
 void init_chdb_handle()
@@ -49,6 +61,11 @@ void init_chdb_handle()
     chdb_streaming_fetch_result_ptr = NULL;
     chdb_streaming_cancel_query_ptr = NULL;
     chdb_destroy_result_ptr = NULL;
+    chdb_create_scalar_function_ptr = NULL;
+    chdb_drop_scalar_function_ptr = NULL;
+    chdb_result_error_ptr = NULL;
+    chdb_destroy_query_result_ptr = NULL;
+    chdb_version_ptr = NULL;
 
     chdb_handle = dlopen(RSTRING_PTR(lib_path), RTLD_LAZY | RTLD_GLOBAL);
     if (!chdb_handle)
@@ -86,6 +103,16 @@ void init_chdb_handle()
                  (void*)chdb_streaming_cancel_query_ptr,
                  (void*)chdb_destroy_result_ptr);
     }
+
+    // Looked up separately so that an older libchdb still loads: only registering
+    // a scalar function needs them, and it raises when they are missing.
+    chdb_create_scalar_function_ptr =
+        (chdb_create_scalar_function_func)dlsym(chdb_handle, "chdb_create_scalar_function");
+    chdb_drop_scalar_function_ptr = (chdb_drop_scalar_function_func)dlsym(chdb_handle, "chdb_drop_scalar_function");
+    chdb_result_error_ptr = (chdb_result_error_func)dlsym(chdb_handle, "chdb_result_error");
+    chdb_destroy_query_result_ptr = (chdb_destroy_query_result_func)dlsym(chdb_handle, "chdb_destroy_query_result");
+    chdb_version_ptr = (chdb_version_func)dlsym(chdb_handle, "chdb_version");
+    rb_define_module_function(rb_define_module("ChDB"), "library_version", chdb_s_library_version, 0);
 
     // Keep libchdb loaded until the process exits. Ruby runs end procs before the
     // GC finalizers of the remaining Connection/LocalResult/StreamingResult objects,
