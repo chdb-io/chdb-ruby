@@ -111,6 +111,20 @@ typedef struct
     chdb_result *result;
 } drop_call;
 
+// A batch that ChDB::ScalarFunction.call_like_chdb evaluates.
+typedef struct
+{
+    scalar_function *function;
+    struct ArrowSchema *argument_schema;
+    struct ArrowArray *arguments;
+    struct ArrowSchema result_schema;
+    struct ArrowArray result;
+    char *error;
+    size_t error_size;
+    int failed;
+    int destroyed;
+} test_call;
+
 static VALUE cScalarFunction;
 // id => the frozen ChDB::ScalarFunction, from registration until chDB destroys it.
 static VALUE functions = Qnil;
@@ -898,6 +912,26 @@ static void discard_registration(void *arg)
     }
 }
 
+// The chdb_scalar_function_flag bits of a ChDB::ScalarFunction.
+static uint32_t registration_flags(VALUE function)
+{
+    uint32_t flags = 0;
+
+    if (RTEST(rb_funcall(function, id_volatile_p, 0)))
+    {
+        flags |= SCALAR_FUNCTION_VOLATILE;
+    }
+    if (RTEST(rb_funcall(function, id_special_handling_p, 0)))
+    {
+        flags |= SCALAR_FUNCTION_SPECIAL_NULL_HANDLING;
+    }
+    if (RTEST(rb_funcall(function, id_binary_strings_p, 0)))
+    {
+        flags |= SCALAR_FUNCTION_BINARY_STRINGS;
+    }
+    return flags;
+}
+
 // Connection#create_scalar_function(function), function being the frozen copy
 // ChDB::ScalarFunction#registration returns.
 static VALUE connection_create_scalar_function(VALUE self, VALUE function)
@@ -934,18 +968,7 @@ static VALUE connection_create_scalar_function(VALUE self, VALUE function)
     options.argument_types = argument_types;
     options.argument_count = (size_t)count;
     options.return_type = StringValueCStr(return_type);
-    if (RTEST(rb_funcall(function, id_volatile_p, 0)))
-    {
-        options.flags |= SCALAR_FUNCTION_VOLATILE;
-    }
-    if (RTEST(rb_funcall(function, id_special_handling_p, 0)))
-    {
-        options.flags |= SCALAR_FUNCTION_SPECIAL_NULL_HANDLING;
-    }
-    if (RTEST(rb_funcall(function, id_binary_strings_p, 0)))
-    {
-        options.flags |= SCALAR_FUNCTION_BINARY_STRINGS;
-    }
+    options.flags = registration_flags(function);
     options.callback = call_function;
     options.destroy = destroy_function;
 
@@ -1041,6 +1064,242 @@ static VALUE scalar_function_s_live_count(VALUE klass)
     return SIZET2NUM(RHASH_SIZE(functions));
 }
 
+// The rest of this file is for the specs: ChDB::ScalarFunction.call_like_chdb.
+
+static size_t test_arena_size(size_t size)
+{
+    return (size + 15) & ~(size_t)15;
+}
+
+// Carves aligned blocks out of the memory test_arena_size counted.
+static void *test_arena_take(char **arena, size_t size)
+{
+    void *block = *arena;
+    *arena += test_arena_size(size);
+    return block;
+}
+
+static void release_test_array(struct ArrowArray *array)
+{
+    array->release = NULL;
+}
+
+// The bytes the arena needs for a column, [format, length, null_count, offset, buffers].
+static size_t test_column_size(VALUE column)
+{
+    VALUE buffers;
+    size_t size = test_arena_size(sizeof(struct ArrowSchema)) + test_arena_size(sizeof(struct ArrowArray));
+
+    Check_Type(column, T_ARRAY);
+    if (RARRAY_LEN(column) != 5)
+    {
+        rb_raise(rb_eArgError, "a column is [format, length, null_count, offset, buffers]");
+    }
+    Check_Type(RARRAY_AREF(column, 0), T_STRING);
+    for (long i = 1; i < 4; i++)
+    {
+        NUM2LL(RARRAY_AREF(column, i));
+    }
+    buffers = RARRAY_AREF(column, 4);
+    Check_Type(buffers, T_ARRAY);
+    size += test_arena_size((size_t)RSTRING_LEN(RARRAY_AREF(column, 0)) + 1)
+            + test_arena_size((size_t)RARRAY_LEN(buffers) * sizeof(void *));
+    for (long i = 0; i < RARRAY_LEN(buffers); i++)
+    {
+        VALUE buffer = RARRAY_AREF(buffers, i);
+        if (!NIL_P(buffer))
+        {
+            Check_Type(buffer, T_STRING);
+            size += test_arena_size((size_t)RSTRING_LEN(buffer));
+        }
+    }
+    return size;
+}
+
+// Copies a column test_column_size checked into the arena.
+static void test_build_column(VALUE column, char **arena, struct ArrowSchema **schema, struct ArrowArray **array)
+{
+    VALUE format = RARRAY_AREF(column, 0);
+    VALUE buffers = RARRAY_AREF(column, 4);
+    char *format_copy;
+    const void **slots;
+
+    *schema = (struct ArrowSchema *)test_arena_take(arena, sizeof(struct ArrowSchema));
+    *array = (struct ArrowArray *)test_arena_take(arena, sizeof(struct ArrowArray));
+    format_copy = (char *)test_arena_take(arena, (size_t)RSTRING_LEN(format) + 1);
+    memcpy(format_copy, RSTRING_PTR(format), (size_t)RSTRING_LEN(format));
+    slots = (const void **)test_arena_take(arena, (size_t)RARRAY_LEN(buffers) * sizeof(void *));
+    for (long i = 0; i < RARRAY_LEN(buffers); i++)
+    {
+        VALUE buffer = RARRAY_AREF(buffers, i);
+        if (!NIL_P(buffer))
+        {
+            void *copy = test_arena_take(arena, (size_t)RSTRING_LEN(buffer));
+            memcpy(copy, RSTRING_PTR(buffer), (size_t)RSTRING_LEN(buffer));
+            slots[i] = copy;
+        }
+    }
+
+    (*schema)->format = format_copy;
+    (*schema)->name = "";
+    (*schema)->release = release_result_schema;
+    (*array)->length = NUM2LL(RARRAY_AREF(column, 1));
+    (*array)->null_count = NUM2LL(RARRAY_AREF(column, 2));
+    (*array)->offset = NUM2LL(RARRAY_AREF(column, 3));
+    (*array)->n_buffers = RARRAY_LEN(buffers);
+    (*array)->buffers = slots;
+    (*array)->release = release_test_array;
+}
+
+// On the helper thread, like chDB: evaluates the batch, then destroys the function as
+// chDB destroys a dropped one, from its own thread inside a call.
+static void run_test_call(void *arg)
+{
+    test_call *call = (test_call *)arg;
+
+    call->failed = call_function(call->function, call->argument_schema, call->arguments, &call->result_schema,
+                                 &call->result, call->error, call->error_size);
+    destroy_function(call->function);
+    call->destroyed = 1;
+}
+
+static VALUE engine_call_test(VALUE arg)
+{
+    engine_call(NULL, run_test_call, NULL, (test_call *)arg);
+    return Qnil;
+}
+
+// The buffers of a result array, as String of their bytes, nil for a missing one.
+static VALUE test_result_buffers(const struct ArrowSchema *schema, const struct ArrowArray *array)
+{
+    const char *format = schema->format;
+    const long length = (long)array->length;
+    const long bitmap_size = (length + 7) / 8;
+    VALUE buffers = rb_ary_new_capa(array->n_buffers);
+
+    rb_ary_push(buffers, array->buffers[0] ? rb_str_new(array->buffers[0], bitmap_size) : Qnil);
+    if (strcmp(format, "b") == 0)
+    {
+        rb_ary_push(buffers, rb_str_new(array->buffers[1], bitmap_size));
+    }
+    else if (strcmp(format, "z") == 0 || strcmp(format, "Z") == 0)
+    {
+        const int large = format[0] == 'Z';
+        const int64_t bytes = large ? ((const int64_t *)array->buffers[1])[length]
+                              : ((const int32_t *)array->buffers[1])[length];
+        rb_ary_push(buffers, rb_str_new(array->buffers[1], (length + 1) * (large ? 8 : 4)));
+        rb_ary_push(buffers, rb_str_new(array->buffers[2], (long)bytes));
+    }
+    else
+    {
+        rb_ary_push(buffers, rb_str_new(array->buffers[1], length * (strcmp(format, "tdD") == 0 ? 4 : 8)));
+    }
+    return buffers;
+}
+
+// ChDB::ScalarFunction.call_like_chdb(function, columns, rows, offset, error_size), for the specs:
+// has the callback of function, a frozen copy from #registration, evaluate a batch the way chDB
+// does, without chDB, from a helper thread inside a call. The batch is a struct array of rows rows
+// at offset, whose children columns describes as [format, length, null_count, offset, buffers],
+// each buffer a String of its bytes or nil; error_size is the size of the error buffer. The function
+// is registered for the call only. Returns {flags:, error:}: the flags chdb_create_scalar_function
+// would get, and the message of a failed call or nil; and after a successful one the result array
+// too, as format:, length:, null_count:, offset:, nullable:, buffers: and, once its release
+// callbacks ran, released:.
+static VALUE scalar_function_s_call_like_chdb(VALUE klass, VALUE function, VALUE columns, VALUE rows, VALUE offset,
+                                              VALUE error_size)
+{
+    VALUE return_type = rb_funcall(function, id_return_type, 0);
+    VALUE arena_buffer = 0, error_buffer = 0, result;
+    struct ArrowSchema *schema, **child_schemas;
+    struct ArrowArray *array, **child_arrays;
+    test_call call;
+    size_t arena_size;
+    long count, size;
+    char *arena;
+    int state = 0;
+
+    Check_Type(columns, T_ARRAY);
+    count = RARRAY_LEN(columns);
+    size = NUM2LONG(error_size);
+    if (size < 1)
+    {
+        rb_raise(rb_eArgError, "the error buffer needs at least one byte");
+    }
+    arena_size = 2 * (test_arena_size(sizeof(struct ArrowSchema)) + test_arena_size(sizeof(struct ArrowArray)))
+                 + test_arena_size(sizeof(void *)) + 2 * test_arena_size((size_t)count * sizeof(void *));
+    for (long i = 0; i < count; i++)
+    {
+        arena_size += test_column_size(RARRAY_AREF(columns, i));
+    }
+
+    arena = (char *)ALLOCV(arena_buffer, arena_size);
+    memset(arena, 0, arena_size);
+    schema = (struct ArrowSchema *)test_arena_take(&arena, sizeof(struct ArrowSchema));
+    array = (struct ArrowArray *)test_arena_take(&arena, sizeof(struct ArrowArray));
+    child_schemas = (struct ArrowSchema **)test_arena_take(&arena, (size_t)count * sizeof(void *));
+    child_arrays = (struct ArrowArray **)test_arena_take(&arena, (size_t)count * sizeof(void *));
+    schema->format = "+s";
+    schema->name = "";
+    schema->n_children = count;
+    schema->children = child_schemas;
+    schema->release = release_result_schema;
+    array->length = NUM2LONG(rows);
+    array->offset = NUM2LONG(offset);
+    array->n_buffers = 1;
+    array->buffers = (const void **)test_arena_take(&arena, sizeof(void *));
+    array->n_children = count;
+    array->children = child_arrays;
+    array->release = release_test_array;
+    for (long i = 0; i < count; i++)
+    {
+        test_build_column(RARRAY_AREF(columns, i), &arena, &child_schemas[i], &child_arrays[i]);
+    }
+
+    memset(&call, 0, sizeof(call));
+    call.argument_schema = schema;
+    call.arguments = array;
+    call.error = ALLOCV_N(char, error_buffer, size);
+    call.error[0] = '\0';
+    call.error_size = (size_t)size;
+    call.function = new_function(rb_funcall(function, id_result_layout, 0), return_type);
+    call.function->id = ++last_function_id;
+    rb_hash_aset(functions, LONG2NUM(call.function->id), function);
+
+    rb_protect(engine_call_test, (VALUE)&call, &state);
+    // engine_call releases what the helper destroyed; a call it refused never got there.
+    if (!call.destroyed)
+    {
+        forget_function(call.function);
+    }
+    if (state)
+    {
+        rb_jump_tag(state);
+    }
+
+    result = rb_hash_new();
+    rb_hash_aset(result, ID2SYM(rb_intern("flags")), UINT2NUM(registration_flags(function)));
+    rb_hash_aset(result, ID2SYM(rb_intern("error")), call.failed ? rb_str_new_cstr(call.error) : Qnil);
+    if (!call.failed)
+    {
+        rb_hash_aset(result, ID2SYM(rb_intern("format")), rb_str_new_cstr(call.result_schema.format));
+        rb_hash_aset(result, ID2SYM(rb_intern("length")), LL2NUM(call.result.length));
+        rb_hash_aset(result, ID2SYM(rb_intern("null_count")), LL2NUM(call.result.null_count));
+        rb_hash_aset(result, ID2SYM(rb_intern("offset")), LL2NUM(call.result.offset));
+        rb_hash_aset(result, ID2SYM(rb_intern("nullable")),
+                     (call.result_schema.flags & ARROW_FLAG_NULLABLE) ? Qtrue : Qfalse);
+        rb_hash_aset(result, ID2SYM(rb_intern("buffers")), test_result_buffers(&call.result_schema, &call.result));
+        call.result.release(&call.result);
+        call.result_schema.release(&call.result_schema);
+        rb_hash_aset(result, ID2SYM(rb_intern("released")),
+                     !call.result.release && !call.result_schema.release ? Qtrue : Qfalse);
+    }
+    ALLOCV_END(error_buffer);
+    ALLOCV_END(arena_buffer);
+    RB_GC_GUARD(return_type);
+    return result;
+}
+
 void init_scalar_function()
 {
     VALUE mChDB = rb_define_module("ChDB");
@@ -1074,4 +1333,6 @@ void init_scalar_function()
     rb_define_method(cConnection, "create_scalar_function", connection_create_scalar_function, 1);
     rb_define_singleton_method(cConnection, "drop_scalar_function", connection_s_drop_scalar_function, 1);
     rb_define_private_method(rb_singleton_class(cScalarFunction), "live_count", scalar_function_s_live_count, 0);
+    rb_define_private_method(rb_singleton_class(cScalarFunction), "call_like_chdb",
+                             scalar_function_s_call_like_chdb, 5);
 }

@@ -98,6 +98,32 @@ RSpec.describe ChDB::ScalarFunction do
       end
     end
 
+    it 'normalizes the names it is given, and explains the types it supports' do
+      sf = described_class.new
+      sf.name = :plus_one
+      sf.add_parameter(:Int64).add_parameter(' Nullable(String) ')
+      sf.return_type = :'LowCardinality(String)'
+      expect([sf.name, sf.parameter_types, sf.return_type])
+        .to eq(['plus_one', %w[Int64 Nullable(String)], 'LowCardinality(String)'])
+      expect([sf.name, *sf.parameter_types, sf.return_type]).to all(be_frozen)
+      expect { sf.name = nil }.to raise_error(TypeError, 'NilClass is not a String or Symbol')
+      expect { sf.return_type = 'Array(Int64)' }.to raise_error(
+        ChDB::InvalidArgumentException,
+        'unsupported return type "Array(Int64)": use Bool, Int8 to Int64, UInt8 to UInt64, Float32, Float64, ' \
+        'BFloat16, String, Date, Date32, DateTime and DateTime64, also in Nullable or LowCardinality'
+      )
+      expect { sf.set_function }.to raise_error(ArgumentError, 'block is required')
+    end
+
+    it 'registers a frozen copy, which later changes leave alone' do
+      sf = described_class.create(name: 'f', return_type: 'Int64', parameter_type: 'Int64') { |x| x }
+      copy = sf.send(:registration)
+      sf.add_parameter('String').set_volatile
+      expect(copy).to be_frozen
+      expect(copy.parameter_types).to eq(['Int64']).and be_frozen
+      expect([copy.volatile?, sf.frozen?, sf.parameter_types]).to eq([false, false, %w[Int64 String]])
+    end
+
     it 'accepts the supported types, also in Nullable and LowCardinality' do
       %w[Bool Int8 Int16 Int32 Int64 UInt8 UInt16 UInt32 UInt64 Float32 Float64 BFloat16 String Date Date32
          DateTime DateTime64(3) Nullable(Int64) LowCardinality(String) LowCardinality(Nullable(String))].each do |type|
@@ -139,6 +165,25 @@ RSpec.describe ChDB::ScalarFunction do
       expect do
         db.register_scalar_function(name: 'rb_batch_without_arguments', return_type: 'Int64', batch: true) { [1] }
       end.to raise_error(ChDB::InvalidArgumentException, /needs a parameter/)
+    end
+
+    it 'takes the keyword arguments of ChDB::ScalarFunction.create' do
+      {
+        -> { db.register_scalar_function(name: 'rb_kw', return_type: 'Int64', parameter_type: 'Int64', parameter_types: ['Int64']) { |x| x } } =>
+          /both parameter_type and parameter_types/,
+        -> { db.register_scalar_function(name: 'rb_kw', return_type: 'Int64', parameter: 'Int64') { |x| x } } =>
+          /unknown keyword: :parameter/,
+        -> { db.register_scalar_function(return_type: 'Int64') { 1 } } => /missing keyword: :name/,
+        -> { db.register_scalar_function(name: 'rb_kw', return_type: 'Int64') } => /Block required/
+      }.each do |registration, message|
+        expect(&registration).to raise_error(ArgumentError, message)
+      end
+
+      register('rb_one', return_type: 'String', parameter_type: 'Int64', &:to_s)
+      register('rb_two', return_type: 'String', parameter_types: %w[Int64 String]) { |x, s| "#{x}#{s}" }
+      register('rb_none', return_type: 'String', parameter_types: []) { 'none' }
+      expect(csv("SELECT rb_one(1), rb_two(2, 'b'), rb_none()")).to eq("\"1\",\"2b\",\"none\"\n")
+      expect { csv('SELECT rb_one(1, 2)') }.to raise_error(ChDB::Exception, /NUMBER_OF_ARGUMENTS_DOESNT_MATCH/)
     end
 
     it 'fails for a name a built-in function or another function has' do
@@ -387,6 +432,21 @@ RSpec.describe ChDB::ScalarFunction do
 
       register('rb_dropped', return_type: 'Int64') { 2 }
       expect(csv('SELECT rb_dropped()')).to eq("2\n")
+    end
+
+    it 'releases a function dropped while a query uses it once that query is done' do
+      live = ChDB::ScalarFunction.send(:live_count)
+      register('rb_in_use', return_type: 'Int64', parameter_type: 'Int64') { |x| x }
+      stream = db.send_query('SELECT rb_in_use(toInt64(number)) FROM numbers(1000000) SETTINGS max_threads = 1')
+      expect(stream.next.rows_read).to be > 0
+      db.drop_scalar_function('rb_in_use')
+      # chDB destroys the function once nothing uses it: until then its block stays here.
+      expect(ChDB::ScalarFunction.send(:live_count)).to eq(live + 1)
+      register('rb_in_use', return_type: 'Int64') { 2 }
+      expect(ChDB::ScalarFunction.send(:live_count)).to eq(live + 2)
+      stream.cancel
+      expect(ChDB::ScalarFunction.send(:live_count)).to eq(live + 1)
+      expect(csv('SELECT rb_in_use()')).to eq("2\n")
     end
 
     it 'keeps functions registered for the whole process, across databases' do
