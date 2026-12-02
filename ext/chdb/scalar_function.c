@@ -111,6 +111,7 @@ typedef struct
     chdb_result *result;
 } drop_call;
 
+#ifdef CHDB_RUBY_TEST_HOOKS
 // A batch that ChDB::ScalarFunction.call_like_chdb evaluates.
 typedef struct
 {
@@ -124,6 +125,7 @@ typedef struct
     int failed;
     int destroyed;
 } test_call;
+#endif
 
 static VALUE cScalarFunction;
 // id => the frozen ChDB::ScalarFunction, from registration until chDB destroys it.
@@ -1064,7 +1066,10 @@ static VALUE scalar_function_s_live_count(VALUE klass)
     return SIZET2NUM(RHASH_SIZE(functions));
 }
 
-// The rest of this file is for the specs: ChDB::ScalarFunction.call_like_chdb.
+// The rest of this file, up to init_scalar_function, is for the specs:
+// ChDB::ScalarFunction.call_like_chdb. It is compiled only with CHDB_RUBY_TEST_HOOKS, which
+// extconf.rb defines when CHDB_RUBY_TEST_HOOKS=1 is set, so it never ships in the gem.
+#ifdef CHDB_RUBY_TEST_HOOKS
 
 static size_t test_arena_size(size_t size)
 {
@@ -1300,6 +1305,8 @@ static VALUE scalar_function_s_call_like_chdb(VALUE klass, VALUE function, VALUE
     return result;
 }
 
+#endif
+
 void init_scalar_function()
 {
     VALUE mChDB = rb_define_module("ChDB");
@@ -1333,6 +1340,8 @@ void init_scalar_function()
     rb_define_method(cConnection, "create_scalar_function", connection_create_scalar_function, 1);
     rb_define_singleton_method(cConnection, "drop_scalar_function", connection_s_drop_scalar_function, 1);
     rb_define_private_method(rb_singleton_class(cScalarFunction), "live_count", scalar_function_s_live_count, 0);
+#ifdef CHDB_RUBY_TEST_HOOKS
     rb_define_private_method(rb_singleton_class(cScalarFunction), "call_like_chdb",
                              scalar_function_s_call_like_chdb, 5);
+#endif
 }

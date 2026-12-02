@@ -5,7 +5,16 @@ require 'spec_helper'
 # The binding's side of a call, without the engine: ChDB::ScalarFunction.call_like_chdb registers a
 # function for one call, has its callback evaluate a hand-built Arrow batch from a helper thread
 # inside a chDB call, as chDB does, and then destroys it as chDB destroys a dropped function.
-RSpec.describe ChDB::ScalarFunction do
+#
+# call_like_chdb exists only in a test build: compile with CHDB_RUBY_TEST_HOOKS=1, as CI does
+# (CHDB_RUBY_TEST_HOOKS=1 bundle exec rake). Without the variable these specs are skipped; with it,
+# an extension built without the hook fails them instead of passing silently.
+test_hooks = ChDB::ScalarFunction.respond_to?(:call_like_chdb, true)
+if ENV['CHDB_RUBY_TEST_HOOKS'] == '1' && !test_hooks
+  raise 'CHDB_RUBY_TEST_HOOKS=1, but the extension was built without it: rebuild it (bundle exec rake clean compile)'
+end
+
+RSpec.describe ChDB::ScalarFunction, skip: (test_hooks ? false : 'needs a test build: CHDB_RUBY_TEST_HOOKS=1') do
   before { @live = described_class.send(:live_count) }
 
   # Every call releases the function it registered before it returns.

@@ -29,5 +29,8 @@ jobs:
           path: deps
           key: libchdb-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('dependencies.yml') }}
 
-      # The default task: rubocop, compile and the specs.
+      # The default task: rubocop, compile and the specs. The test build includes the hook the
+      # engine-free scalar function specs need; a gem build never does.
       - run: bundle exec rake
+        env:
+          CHDB_RUBY_TEST_HOOKS: '1'

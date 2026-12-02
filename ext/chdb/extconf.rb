@@ -51,6 +51,10 @@ module ChDB
         include_path = File.expand_path('ext/chdb/include', package_root_dir)
         append_cppflags("-I#{include_path}")
         abort_could_not_find('chdb.h') unless find_header('chdb.h', include_path)
+        # The engine-free scalar function specs need ChDB::ScalarFunction.call_like_chdb, which is
+        # compiled in only for test builds: an environment variable rather than a configure
+        # option, which rake-compiler would pass to the native gem builds too.
+        $defs << '-DCHDB_RUBY_TEST_HOOKS' if ENV['CHDB_RUBY_TEST_HOOKS'] == '1'
       end
 
       def abort_could_not_find(missing)
