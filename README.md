@@ -126,9 +126,116 @@ ChDB::Database.open(':memory:') do |db|
 end
 ```
 
+## Scalar user-defined functions
+
+A Ruby block can be registered as a scalar function and called from SQL. The
+API follows [ruby-duckdb](https://github.com/suketa/ruby-duckdb)'s
+`DuckDB::ScalarFunction`, and needs chDB core **v26.11.2-rc.3 or later**, the
+engine this gem installs.
+
+```ruby
+require 'chdb'
+
+db = ChDB::Database.new(':memory:')
+
+# Called once per row, with the values of its arguments.
+db.register_scalar_function(name: 'plus_one', return_type: 'Int64', parameter_type: 'Int64') { |x| x + 1 }
+db.execute('SELECT plus_one(toInt64(number)) FROM numbers(3)')
+# => [["1"], ["2"], ["3"]]
+
+# The same with a ChDB::ScalarFunction, from ChDB::ScalarFunction.create or with setters.
+title_case = ChDB::ScalarFunction.new
+title_case.name = 'title_case'
+title_case.add_parameter('String')
+title_case.return_type = 'Nullable(String)'
+title_case.set_function { |s| s.empty? ? nil : s.split.map(&:capitalize).join(' ') }
+db.register_scalar_function(title_case)
+
+# batch: true calls the block once per batch of rows with an Array per argument;
+# it returns an Array with a result per row.
+db.register_scalar_function(name: 'weighted', return_type: 'Float64',
+                            parameter_types: %w[Float64 Float64], batch: true) do |values, weights|
+  values.zip(weights).map { |value, weight| value * weight }
+end
+db.execute("SELECT title_case('green tea'), weighted(3.5, 2)")
+# => [["Green Tea", "7"]]
+
+db.drop_scalar_function('plus_one')
+```
+
+Arguments and results are declared with ClickHouse type names, written as
+`toTypeName` prints them, and their values map to Ruby like this:
+
+| ClickHouse type | Argument in Ruby | Result from Ruby |
+| --- | --- | --- |
+| `Bool` | `true` or `false` | `true` or `false` |
+| `Int8` to `Int64`, `UInt8` to `UInt64` | `Integer` | `Integer` |
+| `Float32`, `Float64`, `BFloat16` | `Float` | `Float` or `Integer` |
+| `String` | UTF-8 `String`, or binary (ASCII-8BIT) with `binary_strings` | `String` of any encoding, as bytes |
+| `Date`, `Date32` | `Date` | `Date` |
+| `DateTime`, `DateTime64(p)` with or without a time zone | `Time` in UTC | `Time` |
+| `Nullable(T)` | as `T`, or `nil` with `null_handling` | as `T`, or `nil` |
+| `LowCardinality(T)` | as `T` | as `T` |
+
+Other types, such as `Array`, `Tuple`, `Map`, `Decimal`, `UUID`, `Enum` and the
+128- and 256-bit integers, fail registration with
+`ChDB::InvalidArgumentException`. An argument must have the declared type or
+one that converts to it without loss: an `Int32` column is accepted for an
+`Int64` parameter, a `UInt64` one is not (cast it with `toInt64`, since
+`numbers()` yields `UInt64`). chDB converts a result to the declared return
+type, and a value that does not fit it, such as 300 for `UInt8`, fails the
+query. Only a `Nullable` return type accepts `nil`, and a value of another
+Ruby class fails the query with a `TypeError` message.
+
+The keyword arguments of `register_scalar_function` and
+`ChDB::ScalarFunction.create`, or the setters, change how chDB calls the
+function:
+
+- `null_handling: true` (`set_special_handling`) passes NULL arguments to the
+  block as `nil`. By default a row with a NULL argument yields NULL without
+  calling the block, and the result type becomes `Nullable`.
+- `volatile: true` (`set_volatile`) evaluates the function for every row, like
+  `rand()`. By default chDB may evaluate a call with constant arguments, such as
+  one without arguments, once for all rows of a query.
+- `binary_strings: true` (`set_binary_strings`) passes `String` arguments as
+  binary (ASCII-8BIT) strings. By default they are UTF-8, and a value that is
+  not valid UTF-8 fails the query.
+- `batch: true` (`set_function(batch: true)`) calls the block once per batch, as
+  above. A batch function needs at least one parameter.
+
+An exception raised by the block fails the query with a `ChDB::Exception` that
+carries the exception's class and message, e.g. `Scalar function 'f' failed on a
+batch of 3 rows: ArgumentError: zero is not allowed`, and the database keeps
+working. An `Interrupt`, a `Timeout`, `exit`, `Thread#kill` or `throw` in a
+block stops the query too, and then propagates from the method that ran the
+query, as it would from any other method.
+
+Registered functions are **process-wide**, unlike DuckDB's per-connection
+functions: a function is visible to every connection of the process, and stays
+registered after the database is closed until `drop_scalar_function`, which
+also works on a closed database. The name must not be taken by a built-in
+function (in any case for case-insensitive ones such as `LOWER`), an aggregate
+function or another user-defined function: registering a taken name, or
+dropping one that is not registered, raises `ChDB::Exception`.
+
+chDB calls a function once per batch of rows, from its own threads and several
+at a time, and those threads cannot run Ruby. So every call this gem makes into
+chDB runs on a helper thread, while the Ruby thread that made it waits with the
+GVL released and runs the blocks of its query, a batch at a time. Blocks
+therefore run one at a time, normally on the thread that issued the query, and
+other Ruby threads keep running while chDB works. A block must not use chDB
+itself: a query from inside a block raises `ChDB::Exception`, and so does any
+other call into chDB, and a block that waits for another thread's chDB call
+waits forever.
+
+`ChDB.library_version` returns the version of the loaded libchdb. An older one
+still works for everything else, but registering a function then raises
+`ChDB::Exception` ("this libchdb lacks the scalar function ABI (needs
+v26.11.2-rc.3 or later)").
+
 ## Thread Safety
 
-When using `ChDB::Database.new` or `ChDB::Database.open` to open a database connection, all read/write operations within that session are thread-safe. However, currently only one active database connection is allowed per process. Therefore, when you need to open another database connection, you must first close the previous connection.
+When using `ChDB::Database.new` or `ChDB::Database.open` to open a database connection, all read/write operations within that session are thread-safe: chDB runs them one at a time, and releases the GVL while it does, so other Ruby threads keep running. However, currently only one active database connection is allowed per process. Therefore, when you need to open another database connection, you must first close the previous connection.
 **Please note that `ChDB::Database.new`, `ChDB::Database.open`, and `ChDB::Database.close` methods themselves are not thread-safe.** If used in multi-threaded environments, external synchronization must be implemented to prevent concurrent calls to these methods, which could lead to undefined behavior.
 
 ```ruby

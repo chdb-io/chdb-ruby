@@ -7,6 +7,7 @@ rescue LoadError
   require 'chdb/chdb_native'
 end
 require 'chdb/data_path'
+require 'chdb/scalar_function'
 require 'chdb/statement'
 
 module ChDB
@@ -153,11 +154,47 @@ module ChDB
       nil
     end
 
+    # Registers a Ruby block as a scalar function that SQL can call, either a
+    # ChDB::ScalarFunction or the arguments of ChDB::ScalarFunction.create:
+    #
+    #   db.register_scalar_function(name: :plus_one, return_type: 'Int64', parameter_type: 'Int64') { |x| x + 1 }
+    #
+    # The function is process-wide: every connection can call it, and it stays
+    # registered after the database is closed, until drop_scalar_function. The
+    # name must not be taken by a built-in or another user-defined function.
+    # Needs chDB v26.11.2-rc.3 or later.
+    def register_scalar_function(scalar_function = nil, **kwargs, &block)
+      check_scalar_function_arguments(scalar_function, kwargs, block)
+      raise InvalidArgumentException, 'register_scalar_function called on a closed database' if closed?
+
+      function = scalar_function || ScalarFunction.create(**kwargs, &block)
+      @conn.create_scalar_function(function.send(:registration))
+      self
+    end
+
+    # Unregisters a function registered with register_scalar_function. A query
+    # that already uses it finishes with it. Works on a closed database too,
+    # since the function outlives it.
+    def drop_scalar_function(name)
+      ChDB::Connection.drop_scalar_function(name.to_s)
+      self
+    end
+
     # Returns +true+ if the database has been open in readonly mode
     # A helper to check before performing any operation
     def readonly?
       @readonly
     end
+
+    def check_scalar_function_arguments(scalar_function, kwargs, block)
+      return unless scalar_function
+      raise ArgumentError, 'Cannot pass both ScalarFunction object and keyword arguments' if kwargs.any?
+      raise ArgumentError, 'Cannot pass both ScalarFunction object and block' if block
+      return if scalar_function.is_a?(ScalarFunction)
+
+      raise TypeError, "#{scalar_function.class} is not a ChDB::ScalarFunction"
+    end
+    private :check_scalar_function_arguments
 
     # Given a statement, return a result set.
     # This is not intended for general consumption

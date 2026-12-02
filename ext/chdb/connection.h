@@ -3,9 +3,12 @@
 
 #include <ruby.h>
 
+#include "engine_call.h"
+
 typedef struct
 {
     struct chdb_conn **c_conn;
+    engine_gate gate;
 } Connection;
 
 extern const rb_data_type_t ConnectionType;

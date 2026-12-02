@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    name: Ruby ${{ matrix.ruby }} on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest Ruby the gemspec supports, and a recent one.
+        ruby: ['3.1', '3.4']
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+          bundler-cache: true
+
+      # extconf.rb downloads the libchdb that dependencies.yml pins into deps/.
+      - uses: actions/cache@v4
+        with:
+          path: deps
+          key: libchdb-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('dependencies.yml') }}
+
+      # The default task: rubocop, compile and the specs. The test build includes the hook the
+      # engine-free scalar function specs need; a gem build never does.
+      - run: bundle exec rake
+        env:
+          CHDB_RUBY_TEST_HOOKS: '1'

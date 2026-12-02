@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+- Scalar user-defined functions: `Database#register_scalar_function` and
+  `ChDB::ScalarFunction` call a Ruby block from SQL, per row or per batch, and
+  `Database#drop_scalar_function` unregisters it. Functions are process-wide.
+  Needs chDB core v26.11.2-rc.3 or later.
+- Calls into chDB release the GVL, so other Ruby threads keep running during a
+  query, and run on a helper thread with a large stack: queries from threads
+  other than the main one no longer fail with `TOO_DEEP_RECURSION`.
+- `ChDB.library_version` returns the version of the loaded libchdb.
+
 ## [0.2.0] - 2026-11-05
 
 - The engine is chDB core v26.11.0-rc.2 (ClickHouse 26.11), downloaded from
