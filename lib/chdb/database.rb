@@ -65,8 +65,9 @@ module ChDB
     def close
       return if defined?(@closed) && @closed
 
-      @data_path.close if @data_path.respond_to?(:close)
+      # The connection first: Windows does not delete the files it has open.
       @conn.close if @conn.respond_to?(:close)
+      @data_path.close if @data_path.respond_to?(:close)
       @closed = true
 
       @@instance = nil # rubocop:disable Style/ClassVars

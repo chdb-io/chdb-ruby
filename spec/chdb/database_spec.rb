@@ -102,6 +102,17 @@ RSpec.describe ChDB::Database do
     end
   end
 
+  describe '#close' do
+    it 'removes the directory of a :memory: database' do
+      db = ChDB::Database.new(':memory:')
+      dir = db.instance_variable_get(:@data_path).dir_path
+      create_test_table(db)
+      expect(Dir.exist?(dir)).to be true
+      db.close
+      expect(Dir.exist?(dir)).to be false
+    end
+  end
+
   describe '#execute' do
     it 'query empty table' do
       ChDB::Database.open(test_db_path) do |db|
