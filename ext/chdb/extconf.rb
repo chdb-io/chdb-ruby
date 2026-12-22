@@ -53,7 +53,11 @@ module ChDB
         include_path = File.expand_path('ext/chdb/include', package_root_dir)
         append_cppflags("-I#{include_path}")
         abort_could_not_find('chdb.h') unless find_header('chdb.h', include_path)
-        have_library('pthread') if windows?
+        if windows?
+          have_library('pthread')
+          # Ruby's headers before 3.2.9, 3.3.9 and 3.4.4 do not compile as C23, GCC's default since 15.
+          append_cflags('-std=gnu17')
+        end
         # The engine-free scalar function specs need ChDB::ScalarFunction.call_like_chdb, which is
         # compiled in only for test builds: an environment variable rather than a configure
         # option, which rake-compiler would pass to the native gem builds too.
