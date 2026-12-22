@@ -120,8 +120,9 @@ RSpec.describe ChDB::ScalarFunction, skip: (test_hooks ? false : 'needs a test b
     end
 
     it 'reads dates as Date' do
-      dates = read(['Date32'], [column('tdD', nil, [0, -25_566, 19_782].pack('l*'), length: 3)], rows: 3)
-      expect(dates).to eq([[Date.new(1970, 1, 1), Date.new(1900, 1, 2), Date.new(2024, 2, 29)]])
+      dates = read(['Date32'], [column('tdD', nil, [0, -25_566, 19_782, (2**31) - 1].pack('l*'), length: 4)], rows: 4)
+      expect(dates).to eq([[Date.new(1970, 1, 1), Date.new(1900, 1, 2), Date.new(2024, 2, 29),
+                            Date.new(1970, 1, 1) + (2**31) - 1]])
       expect(dates[0].map(&:class).uniq).to eq([Date])
     end
 
@@ -213,6 +214,8 @@ RSpec.describe ChDB::ScalarFunction, skip: (test_hooks ? false : 'needs a test b
       dates = [Date.new(1970, 1, 1), Date.new(1900, 1, 2), DateTime.new(2024, 2, 29, 23, 0, 0, '+01:00')]
       expect(write('Date32', dates).values_at(:format, :buffers)).to eq(['tdD', [nil, [0, -25_566, 19_782].pack('l*')]])
       expect(write('Date', [Time.at(0)])[:error]).to start_with('TypeError: the Date result must be a Date, not ')
+      expect(write('Date32', [Date.new(1970, 1, 1) + (2**31)])[:error])
+        .to eq('RangeError: the Date32 result 5881580-07-12 is out of range')
     end
 
     it 'writes a Time as a UTC timestamp in the unit of the declared precision' do
