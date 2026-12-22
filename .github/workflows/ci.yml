@@ -34,3 +34,51 @@ jobs:
       - run: bundle exec rake
         env:
           CHDB_RUBY_TEST_HOOKS: '1'
+
+  windows:
+    name: Ruby ${{ matrix.ruby }} on Windows
+    runs-on: windows-2025
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby: ['3.1', '3.4']
+    env:
+      # Without rubocop, which runs on Linux, and rdoc, whose psych needs libyaml to build.
+      BUNDLE_WITHOUT: development
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+          bundler-cache: true
+
+      - uses: actions/cache@v4
+        with:
+          path: deps
+          key: libchdb-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('dependencies.yml') }}
+
+      # Temporary: libchdb.dll from chdb-io/chdb-core#CORE_PR, until a chdb-core release has
+      # windows-x86_64-libchdb.tar.gz and the engine pin moves to it. dependencies.yml gets the
+      # version of this build, and extconf.rb reads the file as if it came from the release.
+      - name: Download libchdb.dll from chdb-core's CI
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          id=$(gh api "repos/chdb-io/chdb-core/actions/artifacts?name=chdb-windows-x86_64-libchdb&per_page=100" \
+            --jq '[.artifacts[] | select(.expired | not) | select(.workflow_run.head_branch == "windows-libchdb")][0].id')
+          gh api "repos/chdb-io/chdb-core/actions/artifacts/$id/zip" > artifact.zip
+          unzip -o artifact.zip && rm artifact.zip   # leaves windows-x86_64-libchdb.tar.gz
+          rm -rf deps   # an older build from the cache
+          tar -xzOf windows-x86_64-libchdb.tar.gz chdb.h |
+            sed -n 's/^#define CHDB_VERSION \(".*"\).*/chdb:\n  version: \1/p' > dependencies.yml
+          ruby -r open-uri - --download-dependencies <<'RUBY'
+            def URI.open(*) = File.open('windows-x86_64-libchdb.tar.gz', 'rb') { |file| yield file }
+            load 'ext/chdb/extconf.rb'
+          RUBY
+
+      - run: bundle exec rake compile spec
+        env:
+          CHDB_RUBY_TEST_HOOKS: '1'
