@@ -39,6 +39,11 @@ RSpec.describe ChDB::DataPath do
       expect(path.query_params).to include('key1' => 'value1', 'readonly' => '1')
     end
 
+    it 'unescapes query parameters, takes the last of several and keeps those without a value' do
+      path = described_class.new('test?key1=a%20b+c&key1=d%3De;key2', {})
+      expect(path.query_params).to eq('key1' => 'd=e', 'key2' => nil)
+    end
+
     it 'merges options with URI params1' do
       path = described_class.new('test?key1=value1', { results_as_hash: true })
       expect(path.query_params.transform_keys(&:to_s)).to include('key1' => 'value1', 'results_as_hash' => true)
