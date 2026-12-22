@@ -112,7 +112,9 @@ module ChDB
     end
 
     def remove_file_prefix(str)
-      str.sub(/\Afile:/, '')
+      path = str.sub(/\Afile:/, '')
+      # file:///C:/dir is C:/dir.
+      RUBY_PLATFORM.include?('mingw') ? path.sub(%r{\A/+(?=[A-Za-z]:)}, '') : path
     end
   end
 end

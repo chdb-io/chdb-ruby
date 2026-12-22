@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'tmpdir'
 
 RSpec.describe ChDB::Database do
   let(:test_db_path) { File.join(__dir__, 'testdb') }
@@ -99,6 +100,24 @@ RSpec.describe ChDB::Database do
       result = db.execute('SELECT * FROM test.test_table ORDER BY id')
       expect(result).to eq([%w[1 Alice], %w[2 Bob], %w[3 Charlie], %w[4 David]])
       db.close()
+    end
+
+    it 'keeps its data in a directory whose name has spaces and non-ASCII characters' do
+      Dir.mktmpdir('chdb spec ') do |dir|
+        path = File.join(dir, 'données 数据')
+        ChDB::Database.open(path) { |db| create_test_table(db) }
+        expect(Dir.children(dir)).to eq(['données 数据'])
+        ChDB::Database.open("file:#{path}") do |db|
+          expect(db.execute('SELECT count() FROM test.test_table')).to eq([['4']])
+        end
+      end
+    end
+
+    it 'opens a path in another encoding', if: RUBY_PLATFORM.include?('mingw') do
+      Dir.mktmpdir('chdb spec ') do |dir|
+        ChDB::Database.open(File.join(dir, 'données').encode(Encoding::Windows_1252)) { |db| create_test_table(db) }
+        expect(Dir.children(dir)).to eq(['données'])
+      end
     end
   end
 
