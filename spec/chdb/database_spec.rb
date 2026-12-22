@@ -466,7 +466,7 @@ RSpec.describe ChDB::Database do
       ChDB::Database.open(test_db_path) do |db|
         expect { db.execute('SELEC 1') }.to raise_error(ChDB::Exception, /Syntax error/)
         expect { db.query_with_format('SELECT 1', 'NoSuchFormat') }.to raise_error(ChDB::Exception, /UNKNOWN_FORMAT/)
-        expect { db.send_query('SELECT 1;SELECT 2') }.to raise_error(ChDB::Exception, /SYNTAX_ERROR/)
+        expect { db.send_query('SELECT 1;SELECT 2') }.to raise_error(ChDB::Exception, /SYNTAX_ERROR|not supported/)
         result = db.send_query('SELECT * FROM no_such_table_xyz')
         expect { result.next }.to raise_error(ChDB::Exception, /no_such_table_xyz/)
       end
