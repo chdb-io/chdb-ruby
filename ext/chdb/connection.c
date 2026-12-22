@@ -1,5 +1,7 @@
 #include "connection.h"
 
+#include <ruby/encoding.h>
+
 #include "chdb_handle.h"
 #include "constants.h"
 #include "engine_call.h"
@@ -110,6 +112,10 @@ VALUE connection_initialize(VALUE self, VALUE argc, VALUE argv)
     {
         VALUE arg = rb_ary_entry(argv, i);
         arg = rb_str_new_frozen(StringValue(arg));
+#ifdef _WIN32
+        // chDB expects paths in UTF-8.
+        arg = rb_str_new_frozen(rb_str_export_to_enc(arg, rb_utf8_encoding()));
+#endif
         rb_ary_push(args, arg);
         c_argv[i] = StringValueCStr(arg);
     }
