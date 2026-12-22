@@ -10,6 +10,9 @@
   query, and run on a helper thread with a large stack: queries from threads
   other than the main one no longer fail with `TOO_DEEP_RECURSION`.
 - `ChDB.library_version` returns the version of the loaded libchdb.
+- Windows x86_64 is supported, with RubyInstaller and its DevKit.
+- `Database#close` closes the connection before it removes the directory of a
+  `:memory:` database, not after.
 
 ## [0.2.0] - 2026-11-05
 

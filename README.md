@@ -24,6 +24,8 @@ Before using chdb-ruby, install the gem first. This will download the libchdb C+
 gem install chdb-ruby
 ```
 
+Linux, macOS and Windows (x86_64, with RubyInstaller and its DevKit) are supported, see [`INSTALLATION.md`](./INSTALLATION.md).
+
 Below are examples of common interfaces usage:
 
 ```ruby
