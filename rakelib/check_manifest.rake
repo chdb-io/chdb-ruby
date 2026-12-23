@@ -41,6 +41,7 @@ task :check_manifest do # rubocop:disable Metrics/BlockLength
     [0-9]*
     *.gemspec
     *.so
+    *.dll
     CHANGELOG.md
   ]
 

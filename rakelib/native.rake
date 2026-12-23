@@ -96,4 +96,4 @@ task 'set-version-to-timestamp' do
   puts "NOTE: wrote version as \"#{fake_version}\""
 end
 
-CLEAN.add('ext/chdb/{include,lib}', '{lib}/**/*.{bundle,o,so}', '{lib}/**/**/*.{bundle,o,so}')
+CLEAN.add('ext/chdb/{include,lib}', '{lib}/**/*.{bundle,dll,o,so}', '{lib}/**/**/*.{bundle,dll,o,so}')

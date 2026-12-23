@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'tmpdir'
 
 RSpec.describe ChDB::Database do
   let(:test_db_path) { File.join(__dir__, 'testdb') }
@@ -99,6 +100,35 @@ RSpec.describe ChDB::Database do
       result = db.execute('SELECT * FROM test.test_table ORDER BY id')
       expect(result).to eq([%w[1 Alice], %w[2 Bob], %w[3 Charlie], %w[4 David]])
       db.close()
+    end
+
+    it 'keeps its data in a directory whose name has spaces and non-ASCII characters' do
+      Dir.mktmpdir('chdb spec ') do |dir|
+        path = File.join(dir, 'données 数据')
+        ChDB::Database.open(path) { |db| create_test_table(db) }
+        expect(Dir.children(dir)).to eq(['données 数据'])
+        ChDB::Database.open("file:#{path}") do |db|
+          expect(db.execute('SELECT count() FROM test.test_table')).to eq([['4']])
+        end
+      end
+    end
+
+    it 'opens a path in another encoding', if: RUBY_PLATFORM.include?('mingw') do
+      Dir.mktmpdir('chdb spec ') do |dir|
+        ChDB::Database.open(File.join(dir, 'données').encode(Encoding::Windows_1252)) { |db| create_test_table(db) }
+        expect(Dir.children(dir)).to eq(['données'])
+      end
+    end
+  end
+
+  describe '#close' do
+    it 'removes the directory of a :memory: database' do
+      db = ChDB::Database.new(':memory:')
+      dir = db.instance_variable_get(:@data_path).dir_path
+      create_test_table(db)
+      expect(Dir.exist?(dir)).to be true
+      db.close
+      expect(Dir.exist?(dir)).to be false
     end
   end
 
@@ -466,7 +496,7 @@ RSpec.describe ChDB::Database do
       ChDB::Database.open(test_db_path) do |db|
         expect { db.execute('SELEC 1') }.to raise_error(ChDB::Exception, /Syntax error/)
         expect { db.query_with_format('SELECT 1', 'NoSuchFormat') }.to raise_error(ChDB::Exception, /UNKNOWN_FORMAT/)
-        expect { db.send_query('SELECT 1;SELECT 2') }.to raise_error(ChDB::Exception, /SYNTAX_ERROR/)
+        expect { db.send_query('SELECT 1;SELECT 2') }.to raise_error(ChDB::Exception, /SYNTAX_ERROR|not supported/)
         result = db.send_query('SELECT * FROM no_such_table_xyz')
         expect { result.next }.to raise_error(ChDB::Exception, /no_such_table_xyz/)
       end

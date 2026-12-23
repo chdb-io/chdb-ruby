@@ -4,6 +4,8 @@ require 'fileutils'
 require 'mkmf'
 require 'yaml'
 require 'open-uri'
+require 'rubygems/package'
+require 'zlib'
 
 module ChDB
   module ExtConf
@@ -51,6 +53,11 @@ module ChDB
         include_path = File.expand_path('ext/chdb/include', package_root_dir)
         append_cppflags("-I#{include_path}")
         abort_could_not_find('chdb.h') unless find_header('chdb.h', include_path)
+        if windows?
+          have_library('pthread')
+          # Ruby's headers before 3.2.9, 3.3.9 and 3.4.4 do not compile as C23, GCC's default since 15.
+          append_cflags('-std=gnu17')
+        end
         # The engine-free scalar function specs need ChDB::ScalarFunction.call_like_chdb, which is
         # compiled in only for test builds: an environment variable rather than a configure
         # option, which rake-compiler would pass to the native gem builds too.
@@ -74,7 +81,7 @@ module ChDB
         if Dir.exist?(download_dir)
           required_files = [
             File.join(download_dir, 'chdb.h'),
-            File.join(download_dir, 'libchdb.so')
+            File.join(download_dir, library_file_name)
           ]
 
           need_download = !required_files.all? { |f| File.exist?(f) }
@@ -107,9 +114,18 @@ module ChDB
         when /x86_64-linux/  then 'x86_64-linux'
         when /arm64-darwin/  then 'arm64-darwin'
         when /x86_64-darwin/ then 'x86_64-darwin'
+        when /x64-mingw-ucrt/ then 'x64-mingw-ucrt'
         else
           raise ArgumentError, "Unsupported platform: #{RUBY_PLATFORM}."
         end
+      end
+
+      def windows?
+        determine_target_platform.include?('mingw')
+      end
+
+      def library_file_name
+        windows? ? 'libchdb.dll' : 'libchdb.so'
       end
 
       def fetch_chdb_version
@@ -127,6 +143,7 @@ module ChDB
         when 'x86_64-linux' then 'linux-x86_64-libchdb.tar.gz'
         when 'arm64-darwin'     then 'macos-arm64-libchdb.tar.gz'
         when 'x86_64-darwin'    then 'macos-x86_64-libchdb.tar.gz'
+        when 'x64-mingw-ucrt'   then 'windows-x86_64-libchdb.tar.gz'
         else raise "Unsupported platform: #{target_platform}"
         end
       end
@@ -157,11 +174,41 @@ module ChDB
 
       def extract_tarball(download_dir, file_name)
         tarball = File.join(download_dir, file_name)
+        return extract_tarball_in_ruby(tarball, download_dir) if windows?
+
         system("tar xzf #{tarball} -C #{download_dir}")
       end
 
+      # Windows has no tar before Windows 10 1803, and the DevKit's takes the C: of a path for a host.
+      def extract_tarball_in_ruby(tarball, download_dir)
+        Zlib::GzipReader.open(tarball) do |gzip|
+          Gem::Package::TarReader.new(gzip).each do |entry|
+            next unless entry.file?
+
+            File.open(File.join(download_dir, File.basename(entry.full_name)), 'wb') do |file|
+              # In chunks: the library is about 390 MB.
+              while (chunk = entry.read(1 << 20))
+                file.write(chunk)
+              end
+            end
+          end
+        end
+        FileUtils.rm_f(tarball)
+      end
+
+      # Creating a symbolic link needs a privilege on Windows, a hard link does not.
+      def link_file(src_file, dest_file)
+        return FileUtils.ln_s(src_file, dest_file, force: true) unless windows?
+
+        begin
+          FileUtils.ln(src_file, dest_file, force: true)
+        rescue SystemCallError
+          FileUtils.cp(src_file, dest_file)
+        end
+      end
+
       def copy_files(download_dir, _version)
-        [%w[*.h], %w[*.so]].each do |(glob_pattern)|
+        [%w[*.h], [library_file_name]].each do |(glob_pattern)|
           # Removed the unused variable src_dir
           pattern = File.basename(glob_pattern)
           dest_subdir = case pattern
@@ -172,14 +219,14 @@ module ChDB
           src_files = Dir.glob(File.join(download_dir, pattern))
 
           extra_dirs = []
-          extra_dirs << File.join(package_root_dir, 'lib/chdb/lib') if pattern == '*.so'
+          extra_dirs << File.join(package_root_dir, 'lib/chdb/lib') if pattern == library_file_name
 
           ([dest_dir] + extra_dirs).each do |dest|
             FileUtils.mkdir_p(dest)
 
             src_files.each do |src_file|
               dest_file = File.join(dest, File.basename(src_file))
-              FileUtils.ln_s(File.expand_path(src_file), dest_file, force: true)
+              link_file(File.expand_path(src_file), dest_file)
             end
           end
         end

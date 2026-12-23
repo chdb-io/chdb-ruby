@@ -1,7 +1,10 @@
 #include "local_result.h"
 
+#include <limits.h>
+
 #include "constants.h"
 #include "chdb_handle.h"
+#include "exception.h"
 
 VALUE cLocalResult;
 
@@ -54,6 +57,12 @@ VALUE local_result_buf(VALUE self)
     }
 
     DEBUG_PRINT("Returning buffer of length %zu", result->c_result->len);
+    // Only possible where long has 32 bits, on Windows.
+    if (result->c_result->len > LONG_MAX)
+    {
+        rb_raise(cChDBError, "%zu bytes are more than a Ruby String can hold: read the result in chunks with "
+                 "send_query, and lower max_block_size if one chunk is this large", result->c_result->len);
+    }
     return rb_str_new(result->c_result->buf, result->c_result->len);
 }
 
@@ -70,7 +79,7 @@ VALUE local_result_rows_read(VALUE self)
     LocalResult *result;
     TypedData_Get_Struct(self, LocalResult, &LocalResultType, result);
     DEBUG_PRINT("Rows read: %" PRIu64, result->c_result->rows_read);
-    return ULONG2NUM(result->c_result->rows_read);
+    return ULL2NUM(result->c_result->rows_read);
 }
 
 VALUE local_result_bytes_read(VALUE self)
@@ -78,5 +87,5 @@ VALUE local_result_bytes_read(VALUE self)
     LocalResult *result;
     TypedData_Get_Struct(self, LocalResult, &LocalResultType, result);
     DEBUG_PRINT("Bytes read: %" PRIu64, result->c_result->bytes_read);
-    return ULONG2NUM(result->c_result->bytes_read);
+    return ULL2NUM(result->c_result->bytes_read);
 }

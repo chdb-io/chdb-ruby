@@ -230,7 +230,7 @@ static void read_strings(VALUE column, const struct ArrowArray *array, const uin
         }
         start = large ? ((const int64_t *)offsets)[at] : ((const int32_t *)offsets)[at];
         end = large ? ((const int64_t *)offsets)[at + 1] : ((const int32_t *)offsets)[at + 1];
-        if (end < start || (end > start && !data))
+        if (end < start || end - start > LONG_MAX || (end > start && !data))
         {
             rb_raise(cChDBError, "argument %ld has malformed Arrow string offsets", position);
         }
@@ -247,7 +247,7 @@ static void read_dates(VALUE column, const struct ArrowArray *array, const uint8
     {
         int64_t at = base + i;
         rb_ary_push(column, is_valid(validity, at)
-                    ? rb_funcall(cDate, id_jd, 1, LONG2NUM(UNIX_EPOCH_JULIAN_DAY + (long)days[at]))
+                    ? rb_funcall(cDate, id_jd, 1, LL2NUM(UNIX_EPOCH_JULIAN_DAY + (int64_t)days[at]))
                     : Qnil);
     }
 }
@@ -543,7 +543,7 @@ static void write_dates(result_writer *writer)
     for (long i = 0; i < writer->rows; i++)
     {
         VALUE value = RARRAY_AREF(writer->values, i);
-        long days;
+        int64_t days;
 
         if (write_null(writer, i, value))
         {
@@ -553,7 +553,7 @@ static void write_dates(result_writer *writer)
         {
             invalid_result(writer, value, "a Date");
         }
-        days = NUM2LONG(rb_funcall(value, id_jd, 0)) - UNIX_EPOCH_JULIAN_DAY;
+        days = NUM2LL(rb_funcall(value, id_jd, 0)) - UNIX_EPOCH_JULIAN_DAY;
         if (days < INT32_MIN || days > INT32_MAX)
         {
             rb_raise(rb_eRangeError, "the %s result %" PRIsVALUE " is out of range",

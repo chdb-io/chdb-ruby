@@ -589,12 +589,13 @@ RSpec.describe ChDB::ScalarFunction do
       expect(total).to eq(499_999 * 500_000 / 2)
     end
 
-    it 'cancels a stream left open when the next query starts' do
+    it 'runs another query while a stream is open' do
       register('rb_echo_stream', return_type: 'Int64', parameter_type: 'Int64') { |x| x }
       stream = db.send_query('SELECT rb_echo_stream(toInt64(number)) FROM numbers(10000000) SETTINGS max_threads = 4')
       expect(stream.next.rows_read).to be > 0
       result = Thread.new { db.execute('SELECT sum(rb_echo_stream(toInt64(number))) FROM numbers(1000)') }.value
       expect(result).to eq([['499500']])
+      stream.cancel
     end
 
     it 'exits while a stream still has batches of a function to evaluate' do

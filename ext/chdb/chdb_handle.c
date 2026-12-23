@@ -1,7 +1,10 @@
 #include "chdb_handle.h"
 
+#ifndef _WIN32
 #include <dlfcn.h>
+#endif
 #include <ruby.h>
+#include <ruby/encoding.h>
 #include "constants.h"
 #include "exception.h"
 
@@ -20,6 +23,66 @@ chdb_drop_scalar_function_func chdb_drop_scalar_function_ptr = NULL;
 chdb_result_error_func chdb_result_error_ptr = NULL;
 chdb_destroy_query_result_func chdb_destroy_query_result_ptr = NULL;
 chdb_version_func chdb_version_ptr = NULL;
+
+#ifdef _WIN32
+#define LIBCHDB_NAME "libchdb.dll"
+
+#define dlsym(handle, name) ((void *)GetProcAddress((HMODULE)(handle), (name)))
+#define dlclose(handle) FreeLibrary((HMODULE)(handle))
+
+// The message of the last Windows error, in UTF-8.
+static const char *dlerror(void)
+{
+    static char message[1024];
+    const DWORD error = GetLastError();
+    wchar_t text[512];
+    int length = snprintf(message, sizeof(message), "Windows error %lu: ", (unsigned long)error);
+
+    if (!FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS | FORMAT_MESSAGE_MAX_WIDTH_MASK,
+                        NULL, error, 0, text, 512, NULL)
+            || !WideCharToMultiByte(CP_UTF8, 0, text, -1, message + length, (int)sizeof(message) - length, NULL, NULL))
+    {
+        message[length] = '\0';
+    }
+    return message;
+}
+
+static void *open_library(VALUE path)
+{
+    VALUE buffer = 0;
+    wchar_t *wide;
+    HMODULE module;
+    DWORD error;
+    int length;
+
+    path = rb_str_export_to_enc(path, rb_utf8_encoding());
+    length = MultiByteToWideChar(CP_UTF8, 0, StringValueCStr(path), -1, NULL, 0);
+    wide = ALLOCV_N(wchar_t, buffer, length);
+    MultiByteToWideChar(CP_UTF8, 0, StringValueCStr(path), -1, wide, length);
+    // LoadLibraryExW does not support the forward slashes of Ruby's paths.
+    for (wchar_t *c = wide; *c; c++)
+    {
+        if (*c == L'/')
+        {
+            *c = L'\\';
+        }
+    }
+    module = LoadLibraryExW(wide, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+
+    // For dlerror.
+    error = GetLastError();
+    ALLOCV_END(buffer);
+    SetLastError(error);
+    return module;
+}
+#else
+#define LIBCHDB_NAME "libchdb.so"
+
+static void *open_library(VALUE path)
+{
+    return dlopen(RSTRING_PTR(path), RTLD_LAZY | RTLD_GLOBAL);
+}
+#endif
 
 VALUE get_chdb_rb_path()
 {
@@ -48,7 +111,7 @@ void init_chdb_handle()
 {
     VALUE rb_path = get_chdb_rb_path();
     VALUE lib_dir = rb_file_dirname(rb_file_dirname(rb_path));
-    VALUE lib_path = rb_str_cat2(lib_dir, "/lib/chdb/lib/libchdb.so");
+    VALUE lib_path = rb_str_cat2(lib_dir, "/lib/chdb/lib/" LIBCHDB_NAME);
 
     DEBUG_PRINT("chdb.rb path from Ruby: %s\n", StringValueCStr(lib_path));
 
@@ -67,10 +130,10 @@ void init_chdb_handle()
     chdb_destroy_query_result_ptr = NULL;
     chdb_version_ptr = NULL;
 
-    chdb_handle = dlopen(RSTRING_PTR(lib_path), RTLD_LAZY | RTLD_GLOBAL);
+    chdb_handle = open_library(lib_path);
     if (!chdb_handle)
     {
-        rb_raise(cChDBError, "Failed to load chdb library: %s\nCheck if libchdb.so exists at: %s",
+        rb_raise(cChDBError, "Failed to load chdb library: %s\nCheck if " LIBCHDB_NAME " exists at: %s",
                  dlerror(), RSTRING_PTR(lib_path));
     }
 
@@ -88,9 +151,8 @@ void init_chdb_handle()
             !query_conn_streaming_ptr || !chdb_streaming_result_error_ptr || !chdb_streaming_fetch_result_ptr ||
             !chdb_streaming_cancel_query_ptr || !chdb_destroy_result_ptr)
     {
-        close_chdb_handle();
-
-        rb_raise(cChDBError,
+        // Before the library is closed, which replaces the error that dlerror describes.
+        VALUE message = rb_sprintf(
                  "Symbol loading failed: %s\nMissing functions: connect_chdb(%p), close_conn(%p), query_conn(%p), free_result_v2(%p), query_conn_streaming(%p), chdb_streaming_result_error(%p), chdb_streaming_fetch_result(%p), chdb_streaming_cancel_query(%p), chdb_destroy_result(%p)",
                  dlerror(),
                  (void*)connect_chdb_ptr,
@@ -102,6 +164,9 @@ void init_chdb_handle()
                  (void*)chdb_streaming_fetch_result_ptr,
                  (void*)chdb_streaming_cancel_query_ptr,
                  (void*)chdb_destroy_result_ptr);
+
+        close_chdb_handle();
+        rb_exc_raise(rb_exc_new_str(cChDBError, message));
     }
 
     // Looked up separately so that an older libchdb still loads: only registering

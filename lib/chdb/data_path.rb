@@ -67,8 +67,16 @@ module ChDB
 
     def parse_uri(uri)
       path, query_str = uri.split('?', 2) unless uri.nil?
-      @query_params = CGI.parse(query_str.to_s).transform_values(&:last) unless query_str.nil?
+      @query_params = parse_query(query_str) unless query_str.nil?
       remove_file_prefix(path)
+    end
+
+    # As CGI.parse, which Ruby 4.0 no longer has, with the last value of each key.
+    def parse_query(query_str)
+      query_str.split(/[&;]/).each_with_object({}) do |pair, params|
+        key, value = pair.split('=', 2).map { |part| CGI.unescape(part) }
+        params[key] = value || params[key] if key
+      end
     end
 
     def merge_options(options)
@@ -112,7 +120,9 @@ module ChDB
     end
 
     def remove_file_prefix(str)
-      str.sub(/\Afile:/, '')
+      path = str.sub(/\Afile:/, '')
+      # file:///C:/dir is C:/dir.
+      RUBY_PLATFORM.include?('mingw') ? path.sub(%r{\A/+(?=[A-Za-z]:)}, '') : path
     end
   end
 end

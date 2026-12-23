@@ -28,10 +28,20 @@ RSpec.describe ChDB::DataPath do
       expect(path.query_params.transform_keys(&:to_s)).to include('key1' => 'value1')
     end
 
+    it 'parses the paths of Windows', if: RUBY_PLATFORM.include?('mingw') do
+      paths = ["file:///#{test_db_path}", "file:#{test_db_path}", test_db_path.tr('/', '\\')]
+      expect(paths.map { |path| described_class.new(path, {}).dir_path }).to all(eq(test_db_path))
+    end
+
     it 'parses URI with query parameters' do
       path = described_class.new("file:#{test_db_path}?key1=value1", {})
       path = described_class.new("#{test_db_path}?key1=value1&readonly=1", {})
       expect(path.query_params).to include('key1' => 'value1', 'readonly' => '1')
+    end
+
+    it 'unescapes query parameters, takes the last of several and keeps those without a value' do
+      path = described_class.new('test?key1=a%20b+c&key1=d%3De;key2', {})
+      expect(path.query_params).to eq('key1' => 'd=e', 'key2' => nil)
     end
 
     it 'merges options with URI params1' do
