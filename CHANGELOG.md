@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- The engine is chDB core v26.12.1-rc.1 (ClickHouse 26.12).
 - Scalar user-defined functions: `Database#register_scalar_function` and
   `ChDB::ScalarFunction` call a Ruby block from SQL, per row or per batch, and
   `Database#drop_scalar_function` unregisters it. Functions are process-wide.
