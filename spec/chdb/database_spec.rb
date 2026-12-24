@@ -596,6 +596,30 @@ RSpec.describe ChDB::Database do
       end
     end
 
+    it 'streams the header of a query without rows' do
+      ChDB::Database.open(test_db_path) do |db|
+        sql = "SELECT number AS n, 'a' AS s FROM numbers(0)"
+        expect(db.send_query(sql, 'CSVWithNames').map { |chunk| [chunk.rows_read, chunk.buf] })
+          .to eq([[0, "\"n\",\"s\"\n"]])
+
+        # CSV writes nothing without rows, so there is no chunk at all.
+        result = db.send_query(sql, 'CSV')
+        expect(result.next).to be_nil
+        expect(result.eof?).to be true
+      end
+    end
+
+    it 'streams the totals after the rows' do
+      ChDB::Database.open(test_db_path) do |db|
+        sql = 'SELECT number % 2 AS k, sum(number) AS s FROM numbers(10) GROUP BY k WITH TOTALS ORDER BY k'
+        chunks = db.send_query(sql, 'CSV').map { |chunk| [chunk.rows_read, chunk.buf] }
+        expect(chunks.sum(&:first)).to eq 2
+        expect(chunks.first.last).to start_with "0,20\n"
+        expect(chunks.last.first).to eq 0
+        expect(chunks.last.last.strip).to eq '0,45'
+      end
+    end
+
     it 'streaming query with exception' do
       ChDB::Database.open(test_db_path) do |db|
         expect {

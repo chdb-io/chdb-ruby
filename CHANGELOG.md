@@ -14,6 +14,8 @@
 - Windows x86_64 is supported, with RubyInstaller and its DevKit.
 - `Database#close` closes the connection before it removes the directory of a
   `:memory:` database, not after.
+- `Database#send_query` returns the header of a query without rows, and the
+  totals and extremes. They come in a last chunk that has data but no rows.
 
 ## [0.2.0] - 2026-11-05
 

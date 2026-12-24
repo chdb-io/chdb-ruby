@@ -73,7 +73,9 @@ module ChDB
 
       result = @db.conn.fetch_streaming_result(@streaming_result)
 
-      if result.nil? || result.rows_read.zero?
+      # Only a result without rows and without data is the end. The one before it can have
+      # data alone: the names of the columns of a query without rows, or the totals and extremes.
+      if result.nil? || (result.rows_read.zero? && result.buf.to_s.empty?)
         @done = true
         nil
       else
